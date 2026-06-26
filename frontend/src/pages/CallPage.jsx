@@ -11,6 +11,8 @@ function CallPage({ scenario, messages, setMessages, endCall }) {
   const animFrameRef = useRef(null);
   const analyserRef = useRef(null);
   const micStreamRef = useRef(null);
+  const finalTranscriptRef = useRef("");
+  const lastInterimRef = useRef("");
 
   const sessionId = useRef(
     localStorage.getItem("sessionId") || crypto.randomUUID()
@@ -32,7 +34,6 @@ function CallPage({ scenario, messages, setMessages, endCall }) {
     }
   }, []);
 
-  // Animate waveform bars using AudioContext analyser
   const startWaveform = async () => {
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
@@ -56,7 +57,6 @@ function CallPage({ scenario, messages, setMessages, endCall }) {
       };
       animate();
     } catch {
-      // fallback random animation
       const animate = () => {
         setBars(Array.from({ length: 20 }, () => Math.random() * 44 + 4));
         animFrameRef.current = requestAnimationFrame(animate);
@@ -88,17 +88,26 @@ function CallPage({ scenario, messages, setMessages, endCall }) {
     const recognition = new SpeechRecognition();
     recognitionRef.current = recognition;
     recognition.lang = "en-US";
-    recognition.interimResults = true; // ← KEY: enables live transcript
-    recognition.continuous = false;
+    recognition.interimResults = true;
+    recognition.continuous = true;
     recognition.maxAlternatives = 1;
 
     recognition.onstart = () => {
       setListening(true);
       setInterimText("");
+      finalTranscriptRef.current = "";
+      lastInterimRef.current = "";
       startWaveform();
     };
 
     recognition.onresult = (event) => {
+      console.log(event.results);
+      for (let i = event.resultIndex; i < event.results.length; i++) {
+        console.log(
+          event.results[i][0].transcript,
+          event.results[i].isFinal
+        );
+      }
       let interim = "";
       let final = "";
       for (let i = event.resultIndex; i < event.results.length; i++) {
@@ -109,46 +118,54 @@ function CallPage({ scenario, messages, setMessages, endCall }) {
           interim += transcript;
         }
       }
-      if (interim) setInterimText(interim);
-      if (final) setInterimText(final); // show final before submitting
+      if (final) {
+        finalTranscriptRef.current += " " + final;
+        finalTranscriptRef.current = finalTranscriptRef.current.trim();
+        setInterimText(finalTranscriptRef.current);
+      } else {
+        lastInterimRef.current = interim;
+        setInterimText(interim);
+      }
     };
 
     recognition.onend = async () => {
       stopWaveform();
       setListening(false);
 
-      const finalText = interimText.trim();
+      const finalText = (finalTranscriptRef.current || lastInterimRef.current).trim();
+      finalTranscriptRef.current = "";
+      lastInterimRef.current = "";
       setInterimText("");
 
       if (!finalText) return;
 
       setLoading(true);
       try {
-  const response = await axios.post(
-    "https://voice-call-simulator-2.onrender.com/chat",
-    {
-      scenario: scenario.title,
-      message: finalText,
-      session_id: sessionId.current,
-    }
-  );
+        const response = await axios.post(
+          "https://voice-call-simulator-2.onrender.com/chat",
+          {
+            scenario: scenario.title,
+            message: finalText,
+            session_id: sessionId.current,
+          }
+        );
 
-  const aiReply = response.data.reply;
+        const aiReply = response.data.reply;
 
-  setMessages((prev) => [
-    ...prev,
-    { speaker: "User", text: finalText },
-    { speaker: "AI", text: aiReply },
-  ]);
+        setMessages((prev) => [
+          ...prev,
+          { speaker: "User", text: finalText },
+          { speaker: "AI", text: aiReply },
+        ]);
 
-  const utterance = new SpeechSynthesisUtterance(aiReply);
-  speechSynthesis.speak(utterance);
-} catch (err) {
-  console.error(err);
-  alert("Failed to connect to backend.");
-}
+        const utterance = new SpeechSynthesisUtterance(aiReply);
+        speechSynthesis.speak(utterance);
+      } catch (err) {
+        console.error(err);
+        alert("Failed to connect to backend.");
+      }
 
-setLoading(false);
+      setLoading(false);
     };
 
     recognition.onerror = (event) => {
@@ -156,6 +173,8 @@ setLoading(false);
       stopWaveform();
       setListening(false);
       setInterimText("");
+      finalTranscriptRef.current = "";
+      lastInterimRef.current = "";
       if (event.error !== "no-speech") {
         alert("Microphone Error: " + event.error);
       }
@@ -167,19 +186,14 @@ setLoading(false);
   return (
     <div style={styles.page}>
       <div style={styles.container}>
-        {/* Header */}
         <div style={styles.header}>
           <div style={styles.statusDot(listening)} />
           <h1 style={styles.title}>{scenario.title}</h1>
         </div>
 
-        {/* Chat window */}
         <div style={styles.chatBox}>
           {messages.map((msg, i) => (
-            <div
-              key={i}
-              style={styles.msgRow(msg.speaker === "User")}
-            >
+            <div key={i} style={styles.msgRow(msg.speaker === "User")}>
               <div style={styles.avatar(msg.speaker === "User")}>
                 {msg.speaker === "User" ? "You" : "AI"}
               </div>
@@ -189,7 +203,6 @@ setLoading(false);
             </div>
           ))}
 
-          {/* Live interim transcript bubble */}
           {(listening || interimText) && (
             <div style={styles.msgRow(true)}>
               <div style={styles.avatar(true)}>You</div>
@@ -213,7 +226,6 @@ setLoading(false);
           <div ref={chatEndRef} />
         </div>
 
-        {/* Waveform */}
         <div style={styles.waveformWrap}>
           {bars.map((h, i) => (
             <div
@@ -231,7 +243,6 @@ setLoading(false);
           ))}
         </div>
 
-        {/* Status text */}
         <p style={styles.statusText(listening, loading)}>
           {listening
             ? "🎙 Listening — speak now…"
@@ -240,7 +251,6 @@ setLoading(false);
             : "Press the button below to speak"}
         </p>
 
-        {/* Controls */}
         <div style={styles.controls}>
           <button
             onClick={sendMessage}
@@ -250,10 +260,7 @@ setLoading(false);
             {listening ? "⏹ Stop" : "🎙 Speak"}
           </button>
 
-          <button
-            onClick={endCall}
-            style={styles.btnEnd}
-          >
+          <button onClick={endCall} style={styles.btnEnd}>
             📵 End Call
           </button>
         </div>
@@ -381,11 +388,7 @@ const styles = {
     padding: "13px 32px",
     border: "none",
     borderRadius: 12,
-    background: listening
-      ? "#16a34a"
-      : loading
-      ? "#334155"
-      : "#2563eb",
+    background: listening ? "#16a34a" : loading ? "#334155" : "#2563eb",
     color: "white",
     fontSize: "1rem",
     fontWeight: 600,
